@@ -4,8 +4,9 @@
   "version": "2.1.4",
   "description": "This library provides the ability to offer QuadPay as a payment in your app!",
   "main": "index.js",
+  "types": "index.d.ts",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "jest"
   },
   "repository": {
     "type": "git",
@@ -33,6 +34,16 @@
   },
   "devDependencies": {
     "react": "^16.13.1",
-    "react-native": "^0.63.3"
+    "react-native": "^0.63.3",
+    "jest": "^29.7.0",
+    "babel-jest": "^29.7.0",
+    "@babel/core": "^7.24.0",
+    "@babel/preset-env": "^7.24.0"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testMatch": [
+      "<rootDir>/__tests__/**/*.test.js"
+    ]
   }
 }

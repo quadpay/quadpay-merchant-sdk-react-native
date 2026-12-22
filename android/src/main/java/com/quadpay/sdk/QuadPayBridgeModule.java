@@ -9,6 +9,7 @@ import android.os.Looper;
 import android.content.Intent;
 
 import com.facebook.react.bridge.ActivityEventListener;
+import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
@@ -23,6 +24,12 @@ import com.quadpay.quadpay.QuadPayCardholder;
 import com.quadpay.quadpay.QuadPayCheckoutDetails;
 import com.quadpay.quadpay.QuadPayVirtualCheckoutDelegate;
 import com.quadpay.quadpay.QuadPayCheckoutDelegate;
+import com.quadpay.quadpay.QuadPayCheckoutError;
+import com.quadpay.quadpay.QuadPayCheckoutResult;
+import com.quadpay.quadpay.QuadPayCheckoutResultCallback;
+import com.quadpay.quadpay.QuadPayTokenizedPayment;
+
+import java.util.UUID;
 
 class QuadPayBridgeSerializer {
 
@@ -64,12 +71,78 @@ class QuadPayBridgeSerializer {
         params.putString("phoneNumber", c.phoneNumber);
         return params;
     }
+
+    public static WritableMap toWritableMap(QuadPayTokenizedPayment p) {
+        WritableMap params = Arguments.createMap();
+        params.putString("type", "tokenized");
+        params.putString("provider", p.getProvider());
+        params.putString("token", p.getToken());
+        params.putString("expiryMonth", p.getExpiryMonth());
+        params.putString("expiryYear", p.getExpiryYear());
+        params.putString("brand", p.getBrand());
+        params.putString("last4", p.getLast4());
+        if (p.getCvc() != null) {
+            params.putString("cvc", p.getCvc());
+        }
+        return params;
+    }
+
+    /** A checkout that did not succeed, in the shape of the JS CheckoutResult. */
+    public static WritableMap failureMap(String checkoutId, String orderId, String code, String message) {
+        WritableMap params = Arguments.createMap();
+        params.putString("status", "CHECKOUT_CANCELLED".equals(code) ? "cancelled" : "error");
+        params.putString("checkoutId", checkoutId);
+        params.putString("orderId", orderId);
+        WritableMap error = Arguments.createMap();
+        error.putString("code", code);
+        error.putString("message", message);
+        params.putMap("error", error);
+        return params;
+    }
+
+    /** Maps the native v2 result to the JS CheckoutResult. Never includes secrets in errors. */
+    public static WritableMap toWritableMap(QuadPayCheckoutResult r) {
+        if (r.getStatus() != QuadPayCheckoutResult.Status.SUCCESS) {
+            QuadPayCheckoutError e = r.getError();
+            String code = e != null && e.getCode() != null ? e.getCode().name() : "CHECKOUT_FAILED";
+            String message = e != null ? e.getMessage() : null;
+            return failureMap(r.getCheckoutId(), r.getOrderId(), code, message);
+        }
+        WritableMap params = Arguments.createMap();
+        params.putString("status", "success");
+        params.putString("checkoutId", r.getCheckoutId());
+        params.putString("orderId", r.getOrderId());
+        WritableMap payment;
+        if (r.getTokenizedPayment() != null) {
+            payment = toWritableMap(r.getTokenizedPayment());
+        } else if (r.getRawCard() != null) {
+            payment = Arguments.createMap();
+            payment.putString("type", "raw_card");
+            payment.putMap("card", toWritableMap(r.getRawCard()));
+        } else {
+            return failureMap(r.getCheckoutId(), r.getOrderId(), "INVALID_RESULT", null);
+        }
+        params.putMap("payment", payment);
+        if (r.getCardholder() != null) {
+            params.putMap("cardholder", toWritableMap(r.getCardholder()));
+        } else {
+            params.putNull("cardholder");
+        }
+        if (r.getCustomer() != null) {
+            params.putMap("customer", toWritableMap(r.getCustomer()));
+        } else {
+            params.putNull("customer");
+        }
+        return params;
+    }
 }
 
 public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements ActivityEventListener, QuadPayVirtualCheckoutDelegate, QuadPayCheckoutDelegate {
 
     boolean isVirtual;
     ReactApplicationContext mReactContext;
+    // The promise of the startCheckoutV2 attempt in flight, if any. Guarded by this.
+    private Promise pendingResultPromise;
 
     public QuadPayBridgeModule(ReactApplicationContext reactContext) {
         super(reactContext);
@@ -215,6 +288,102 @@ public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements A
             @Override
             public void run() {
                 QuadPay.startVirtualCheckout(getCurrentActivity(), details);
+            }
+        });
+    }
+
+    private synchronized boolean claimResultSlot(Promise promise) {
+        if (pendingResultPromise != null) {
+            return false;
+        }
+        pendingResultPromise = promise;
+        return true;
+    }
+
+    /** Settles the in-flight attempt at most once; stale or duplicate calls do nothing. */
+    private void settleResult(Promise promise, WritableMap result) {
+        synchronized (this) {
+            if (pendingResultPromise != promise) {
+                return;
+            }
+            pendingResultPromise = null;
+        }
+        promise.resolve(result);
+    }
+
+    @Override
+    public void onCatalystInstanceDestroy() {
+        synchronized (this) {
+            pendingResultPromise = null; // the JS side is gone; nothing left to settle
+        }
+        super.onCatalystInstanceDestroy();
+    }
+
+    @ReactMethod
+    public void startCheckoutV2(
+            String amount,
+            String merchantReference,
+            String customerFirstName,
+            String customerEmail,
+            String customerLastName,
+            String customerPhoneNumber,
+            String customerAddressLine1,
+            String customerAddressLine2,
+            String customerPostalCode,
+            String customerCity,
+            String customerState,
+            String customerCountry,
+            String merchantFeeForPaymentPlan,
+            String checkoutFlow,
+            final Promise promise
+    ) {
+        if (!claimResultSlot(promise)) {
+            promise.reject("CHECKOUT_IN_PROGRESS", "A checkout is already in progress");
+            return;
+        }
+        final QuadPayCheckoutDetails details = new QuadPayCheckoutDetails();
+        details.amount = amount;
+        details.merchantReference = merchantReference;
+        details.customerFirstName = customerFirstName;
+        details.customerEmail = customerEmail;
+        details.customerLastName = customerLastName;
+        details.customerPhoneNumber = customerPhoneNumber;
+        details.customerAddressLine1 = customerAddressLine1;
+        details.customerAddressLine2 = customerAddressLine2;
+        details.customerPostalCode = customerPostalCode;
+        details.customerCity = customerCity;
+        details.customerState = customerState;
+        details.customerCountry = customerCountry;
+        details.merchantFeeForPaymentPlan = merchantFeeForPaymentPlan;
+        details.checkoutFlow = checkoutFlow;
+
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Activity activity = getCurrentActivity();
+                if (activity == null) {
+                    settleResult(promise, QuadPayBridgeSerializer.failureMap(
+                            UUID.randomUUID().toString(), null, "CHECKOUT_FAILED", "Checkout could not be completed."));
+                    return;
+                }
+                try {
+                    QuadPay.startVirtualCheckoutV2(activity, details, new QuadPayCheckoutResultCallback() {
+                        @Override
+                        public void onResult(QuadPayCheckoutResult result) {
+                            WritableMap map;
+                            try {
+                                map = QuadPayBridgeSerializer.toWritableMap(result);
+                            } catch (RuntimeException e) {
+                                map = QuadPayBridgeSerializer.failureMap(
+                                        result.getCheckoutId(), null, "INVALID_RESULT", null);
+                            }
+                            settleResult(promise, map);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    settleResult(promise, QuadPayBridgeSerializer.failureMap(
+                            UUID.randomUUID().toString(), null, "CHECKOUT_FAILED", "Checkout could not be completed."));
+                }
             }
         });
     }

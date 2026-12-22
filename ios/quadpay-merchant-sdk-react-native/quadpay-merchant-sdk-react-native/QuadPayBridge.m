@@ -5,7 +5,82 @@
 
 @interface QuadPayBridge () <RCTBridgeModule, QuadPayVirtualCheckoutDelegate, QuadPayCheckoutDelegate>
 
+// Identifies the startCheckoutV2 attempt in flight, if any. Guarded by @synchronized(self).
+@property (nonatomic, strong) id pendingResultAttempt;
+
 @end
+
+static id QPOrNull(id value) {
+  return value ?: [NSNull null];
+}
+
+static NSString *QPString(id value) {
+  if ([value isKindOfClass:[NSString class]]) { return value; }
+  if ([value isKindOfClass:[NSNumber class]]) { return [value stringValue]; }
+  return @"";
+}
+
+static NSDictionary *QPFailure(NSString *checkoutId, NSString *orderId, NSString *code, NSString *message) {
+  return @{
+    @"status": [code isEqualToString:@"CHECKOUT_CANCELLED"] ? @"cancelled" : @"error",
+    @"checkoutId": QPOrNull(checkoutId),
+    @"orderId": QPOrNull(orderId),
+    @"error": @{ @"code": code, @"message": QPOrNull(message) }
+  };
+}
+
+static NSDictionary *QPCardholderDict(QuadPayCardholder *c) {
+  return @{
+    @"firstName": QPString(c.firstName), @"lastName": QPString(c.lastName),
+    @"addressLine1": QPString(c.addressLine1), @"addressLine2": QPString(c.addressLine2),
+    @"city": QPString(c.city), @"name": QPString(c.name), @"postalCode": QPString(c.postalCode),
+    @"state": QPString(c.state), @"country": QPString(c.country)
+  };
+}
+
+static NSDictionary *QPCustomerDict(QuadPayCustomer *c) {
+  return @{
+    @"firstName": QPString(c.firstName), @"lastName": QPString(c.lastName),
+    @"address1": QPString(c.address1), @"address2": QPString(c.address2),
+    @"city": QPString(c.city), @"state": QPString(c.state), @"postalCode": QPString(c.postalCode),
+    @"country": QPString(c.country), @"email": QPString(c.email), @"phoneNumber": QPString(c.phoneNumber)
+  };
+}
+
+/// Maps the native v2 result to the JS CheckoutResult. Never puts secrets in errors.
+static NSDictionary *QPResultDict(QuadPayCheckoutResult *r) {
+  if (r.outcome != QuadPayCheckoutOutcomeSuccess) {
+    return QPFailure(r.checkoutId, r.orderId, r.error.code ?: QuadPayCheckoutErrorCodeCheckoutFailed, r.error.message);
+  }
+  NSDictionary *payment = nil;
+  if (r.payment.type == QuadPayCheckoutPaymentTypeTokenized && r.payment.tokenized) {
+    QuadPayTokenizedPayment *t = r.payment.tokenized;
+    NSMutableDictionary *d = [@{
+      @"type": @"tokenized", @"provider": t.provider, @"token": t.token,
+      @"expiryMonth": t.expiryMonth, @"expiryYear": t.expiryYear, @"brand": t.brand, @"last4": t.last4
+    } mutableCopy];
+    if (t.cvc) { d[@"cvc"] = t.cvc; }
+    payment = d;
+  } else if (r.payment.type == QuadPayCheckoutPaymentTypeRawCard && r.payment.card) {
+    QuadPayCard *card = r.payment.card;
+    payment = @{ @"type": @"raw_card", @"card": @{
+      @"brand": QPString(card.brand), @"cvc": QPString(card.cvc),
+      @"expirationMonth": QPString(card.expirationMonth), @"expirationYear": QPString(card.expirationYear),
+      @"number": QPString(card.number)
+    } };
+  }
+  if (!payment || !r.orderId) {
+    return QPFailure(r.checkoutId, r.orderId, QuadPayCheckoutErrorCodeInvalidResult, nil);
+  }
+  return @{
+    @"status": @"success",
+    @"checkoutId": r.checkoutId,
+    @"orderId": r.orderId,
+    @"payment": payment,
+    @"cardholder": r.cardholder ? QPCardholderDict(r.cardholder) : [NSNull null],
+    @"customer": r.customer ? QPCustomerDict(r.customer) : [NSNull null]
+  };
+}
 
 @implementation QuadPayBridge
 RCT_EXPORT_MODULE();
@@ -110,6 +185,84 @@ bool hasListeners;
 
 RCT_EXPORT_METHOD(initialize:(NSString*) key environment:(NSString*)environment locale:(NSString*) locale) {
   [[QuadPay sharedInstance] initialize:key environment:environment locale:locale];
+}
+
+- (void)invalidate {
+  @synchronized (self) {
+    self.pendingResultAttempt = nil; // the JS side is gone; nothing left to settle
+  }
+  [super invalidate];
+}
+
+/// Settles the attempt at most once; stale or duplicate calls do nothing.
+- (void)settleAttempt:(id)attempt resolver:(RCTPromiseResolveBlock)resolve result:(NSDictionary *)result {
+  @synchronized (self) {
+    if (self.pendingResultAttempt != attempt) { return; }
+    self.pendingResultAttempt = nil;
+  }
+  resolve(result);
+}
+
+RCT_EXPORT_METHOD(startCheckoutV2:
+                  (NSString*) amount
+                  merchantReference:(NSString*) merchantReference
+                  customerFirstName:(NSString*) customerFirstName
+                  customerEmail:(NSString*) customerEmail
+                  customerLastName:(NSString*) customerLastName
+                  customerPhoneNumber:(NSString*) customerPhoneNumber
+                  customerAddressLine1:(NSString*) customerAddressLine1
+                  customerAddressLine2:(NSString*) customerAddressLine2
+                  customerPostalCode:(NSString*) customerPostalCode
+                  customerCity:(NSString*) customerCity
+                  customerState:(NSString*) customerState
+                  customerCountry:(NSString*) customerCountry
+                  merchantFeeForPaymentPlan:(NSString*) merchantFeeForPaymentPlan
+                  checkoutFlow:(NSString*) checkoutFlow
+                  resolver:(RCTPromiseResolveBlock) resolve
+                  rejecter:(RCTPromiseRejectBlock) reject
+    ) {
+    NSDecimalNumber *decimalAmount = amount.length > 0 ? [NSDecimalNumber decimalNumberWithString:amount locale:NULL] : nil;
+    if (decimalAmount == nil || [decimalAmount isEqualToNumber:[NSDecimalNumber notANumber]]) {
+      reject(@"INVALID_ARGUMENT", @"amount must be a numeric string", nil);
+      return;
+    }
+    id attempt = [NSObject new];
+    @synchronized (self) {
+      if (self.pendingResultAttempt != nil) {
+        reject(@"CHECKOUT_IN_PROGRESS", @"A checkout is already in progress", nil);
+        return;
+      }
+      self.pendingResultAttempt = attempt;
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+      QuadPayCheckoutDetails* details = [[QuadPayCheckoutDetails alloc] init];
+      details.amount = decimalAmount;
+      details.merchantReference = merchantReference;
+      details.customerPhoneNumber = customerPhoneNumber;
+      details.customerCity = customerCity;
+      details.customerState = customerState;
+      details.customerAddressLine1 = customerAddressLine1;
+      details.customerAddressLine2 = customerAddressLine2;
+      details.customerPostalCode = customerPostalCode;
+      details.customerCountry = customerCountry;
+      details.customerFirstName = customerFirstName;
+      details.customerLastName = customerLastName;
+      details.customerEmail = customerEmail;
+      details.merchantFeeForPaymentPlan = merchantFeeForPaymentPlan;
+      details.checkoutFlow = checkoutFlow;
+
+      UIViewController *rootViewController = RCTPresentedViewController();
+      if (rootViewController == nil) {
+        [self settleAttempt:attempt resolver:resolve result:QPFailure([[NSUUID UUID] UUIDString].lowercaseString, nil, QuadPayCheckoutErrorCodeCheckoutFailed, nil)];
+        return;
+      }
+      // The SDK dismisses the checkout itself, then calls this exactly once on the main thread.
+      UIViewController *view = [QuadPayVirtualCheckoutViewController startCheckoutWithResult:details completion:^(QuadPayCheckoutResult *result) {
+        [self settleAttempt:attempt resolver:resolve result:QPResultDict(result)];
+      }];
+      [rootViewController presentViewController:view animated:YES completion:nil];
+    });
 }
 
 RCT_EXPORT_METHOD(startVirtualCheckout:
