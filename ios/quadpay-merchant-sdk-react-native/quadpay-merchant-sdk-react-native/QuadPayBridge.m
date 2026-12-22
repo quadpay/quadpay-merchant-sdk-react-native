@@ -254,7 +254,7 @@ RCT_EXPORT_METHOD(startCheckoutV2:
 
       UIViewController *rootViewController = RCTPresentedViewController();
       if (rootViewController == nil) {
-        [self settleAttempt:attempt resolver:resolve result:QPFailure([[NSUUID UUID] UUIDString].lowercaseString, nil, QuadPayCheckoutErrorCodeCheckoutFailed, nil)];
+        [self settleAttempt:attempt resolver:resolve result:QPFailure(nil, nil, QuadPayCheckoutErrorCodeCheckoutFailed, nil)];
         return;
       }
       // The SDK dismisses the checkout itself, then calls this exactly once on the main thread.

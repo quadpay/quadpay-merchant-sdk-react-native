@@ -73,6 +73,14 @@ describe("startCheckoutV2", () => {
     }
   });
 
+  test("a failure reported without a checkout id resolves with an empty checkoutId", async () => {
+    const p = QuadPay.startCheckoutV2(details);
+    nativeResolve({ status: "error", checkoutId: null, orderId: null, error: { code: "CHECKOUT_FAILED", message: null } });
+    const r = await p;
+    expect(r.checkoutId).toBe("");
+    expect(r.error.message).toBeTruthy();
+  });
+
   test("rejects programmer misuse", async () => {
     await expect(QuadPay.startCheckoutV2(undefined)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     await expect(QuadPay.startCheckoutV2({})).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });

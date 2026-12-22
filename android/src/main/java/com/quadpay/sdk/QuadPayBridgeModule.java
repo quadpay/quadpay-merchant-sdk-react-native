@@ -29,7 +29,6 @@ import com.quadpay.quadpay.QuadPayCheckoutResult;
 import com.quadpay.quadpay.QuadPayCheckoutResultCallback;
 import com.quadpay.quadpay.QuadPayTokenizedPayment;
 
-import java.util.UUID;
 
 class QuadPayBridgeSerializer {
 
@@ -363,7 +362,7 @@ public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements A
                 Activity activity = getCurrentActivity();
                 if (activity == null) {
                     settleResult(promise, QuadPayBridgeSerializer.failureMap(
-                            UUID.randomUUID().toString(), null, "CHECKOUT_FAILED", "Checkout could not be completed."));
+                            null /* no checkout was started: report no id */, null, "CHECKOUT_FAILED", "Checkout could not be completed."));
                     return;
                 }
                 try {
@@ -382,7 +381,7 @@ public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements A
                     });
                 } catch (RuntimeException e) {
                     settleResult(promise, QuadPayBridgeSerializer.failureMap(
-                            UUID.randomUUID().toString(), null, "CHECKOUT_FAILED", "Checkout could not be completed."));
+                            null /* no checkout was started: report no id */, null, "CHECKOUT_FAILED", "Checkout could not be completed."));
                 }
             }
         });
