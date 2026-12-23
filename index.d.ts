@@ -123,14 +123,14 @@ export interface QuadPayClass {
    * `error`/`cancelled` result. Programmer misuse (bad arguments, a checkout already in
    * progress, an outdated native module) rejects with an Error that has a `code`.
    */
-  startCheckoutV2(
+  startCheckoutWithResult(
     checkoutDetails: CheckoutDetails,
     options?: StartCheckoutWithResultOptions
   ): Promise<CheckoutResult>;
   onCheckoutCancelled(handler: (event: { reason: string }) => void): void;
   onCheckoutSuccessful(handler: (event: any) => void): void;
   onCheckoutError(handler: (event: any) => void): void;
-  /** Detaches legacy listeners and ends a pending startCheckoutV2 attempt as cancelled. */
+  /** Detaches legacy listeners and ends a pending startCheckoutWithResult attempt as cancelled. */
   removeListeners(): void;
 }
 

@@ -5,7 +5,7 @@
 
 @interface QuadPayBridge () <RCTBridgeModule, QuadPayVirtualCheckoutDelegate, QuadPayCheckoutDelegate>
 
-// Identifies the startCheckoutV2 attempt in flight, if any. Guarded by @synchronized(self).
+// Identifies the startCheckoutWithResult attempt in flight, if any. Guarded by @synchronized(self).
 @property (nonatomic, strong) id pendingResultAttempt;
 
 @end
@@ -56,8 +56,9 @@ static NSDictionary *QPResultDict(QuadPayCheckoutResult *r) {
   if (r.payment.type == QuadPayCheckoutPaymentTypeTokenized && r.payment.tokenized) {
     QuadPayTokenizedPayment *t = r.payment.tokenized;
     NSMutableDictionary *d = [@{
-      @"type": @"tokenized", @"provider": t.provider, @"token": t.token,
-      @"expiryMonth": t.expiryMonth, @"expiryYear": t.expiryYear, @"brand": t.brand, @"last4": t.last4
+      @"type": @"tokenized", @"provider": QPString(t.provider), @"token": QPString(t.token),
+      @"expiryMonth": QPString(t.expiryMonth), @"expiryYear": QPString(t.expiryYear),
+      @"brand": QPString(t.brand), @"last4": QPString(t.last4)
     } mutableCopy];
     if (t.cvc) { d[@"cvc"] = t.cvc; }
     payment = d;
@@ -74,8 +75,8 @@ static NSDictionary *QPResultDict(QuadPayCheckoutResult *r) {
   }
   return @{
     @"status": @"success",
-    @"checkoutId": r.checkoutId,
-    @"orderId": r.orderId,
+    @"checkoutId": QPString(r.checkoutId),
+    @"orderId": QPString(r.orderId),
     @"payment": payment,
     @"cardholder": r.cardholder ? QPCardholderDict(r.cardholder) : [NSNull null],
     @"customer": r.customer ? QPCustomerDict(r.customer) : [NSNull null]
@@ -203,7 +204,7 @@ RCT_EXPORT_METHOD(initialize:(NSString*) key environment:(NSString*)environment 
   resolve(result);
 }
 
-RCT_EXPORT_METHOD(startCheckoutV2:
+RCT_EXPORT_METHOD(startCheckoutWithResult:
                   (NSString*) amount
                   merchantReference:(NSString*) merchantReference
                   customerFirstName:(NSString*) customerFirstName

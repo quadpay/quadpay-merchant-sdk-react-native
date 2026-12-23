@@ -140,7 +140,7 @@ public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements A
 
     boolean isVirtual;
     ReactApplicationContext mReactContext;
-    // The promise of the startCheckoutV2 attempt in flight, if any. Guarded by this.
+    // The promise of the startCheckoutWithResult attempt in flight, if any. Guarded by this.
     private Promise pendingResultPromise;
 
     public QuadPayBridgeModule(ReactApplicationContext reactContext) {
@@ -319,7 +319,7 @@ public class QuadPayBridgeModule extends ReactContextBaseJavaModule implements A
     }
 
     @ReactMethod
-    public void startCheckoutV2(
+    public void startCheckoutWithResult(
             String amount,
             String merchantReference,
             String customerFirstName,

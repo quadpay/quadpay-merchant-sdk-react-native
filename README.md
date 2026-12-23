@@ -120,7 +120,7 @@ QuadPay.startVirtualCheckout(order);
 Checkout V2 (tokenized payments)
 =======
 
-`startCheckoutV2` is an opt-in API that returns a `Promise<CheckoutResult>` instead of using the
+`startCheckoutWithResult` is an opt-in API that returns a `Promise<CheckoutResult>` instead of using the
 `onCheckout*` listeners. The existing `startCheckout` / `startVirtualCheckout` APIs and events are unchanged.
 TypeScript types (`CheckoutResult`, `TokenizedPayment`, ...) are exported from `index.d.ts`.
 
@@ -129,7 +129,7 @@ import { QuadPay } from "quadpay-merchant-sdk-react-native";
 
 QuadPay.initialize(merchantId, environment, locale);
 
-const result = await QuadPay.startCheckoutV2(order); // same `order` as above
+const result = await QuadPay.startCheckoutWithResult(order); // same `order` as above
 
 switch (result.status) {
   case "success":
@@ -157,7 +157,8 @@ switch (result.status) {
 - The promise settles exactly once. Pass `{ signal }` (an `AbortSignal`) to give up on an attempt; it then resolves as
   `cancelled` and a late native result is ignored. `QuadPay.removeListeners()` (call it on unmount) does the same
   for a pending attempt. Note the native checkout screen cannot be closed programmatically; the shopper dismisses it.
-  If the attempt ended before the native SDK reported an id, `checkoutId` is `""`.
+  If you start again while that screen is still open, the promise resolves an `error` result (`CHECKOUT_FAILED`)
+  rather than rejecting. If the attempt ended before the native SDK reported an id, `checkoutId` is `""`.
 - Uses the v2 gateway flow (`mobile/virtual/v2/authorize`), which must be deployed before merchants adopt it.
 
 Native dependencies

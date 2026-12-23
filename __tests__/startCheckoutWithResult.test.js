@@ -1,5 +1,5 @@
 jest.mock("react-native", () => ({
-  NativeModules: { QuadPayBridge: { initialize: jest.fn(), startCheckoutV2: jest.fn() } },
+  NativeModules: { QuadPayBridge: { initialize: jest.fn(), startCheckoutWithResult: jest.fn() } },
   NativeEventEmitter: jest.fn(() => ({ removeAllListeners: jest.fn(), addListener: jest.fn() })),
   Platform: { select: (o) => o.ios },
 }), { virtual: true });
@@ -18,21 +18,30 @@ const success = (payment = tokenized, extra = {}) => ({
   status: "success", checkoutId: "c1", orderId: "o1", payment, cardholder: null, customer: null, ...extra,
 });
 
-let nativeResolve, nativeReject;
+let nativeResolve, nativeReject, nativeBusy;
 beforeEach(() => {
   QuadPay.activeAttempt = null;
-  mockNative.startCheckoutV2.mockReset();
-  mockNative.startCheckoutV2.mockImplementation(
-    () => new Promise((res, rej) => { nativeResolve = res; nativeReject = rej; })
-  );
+  mockNative.startCheckoutWithResult.mockReset();
+  // Like both native bridges: one attempt at a time, until the shopper closes the screen.
+  nativeBusy = false;
+  mockNative.startCheckoutWithResult.mockImplementation(() => {
+    if (nativeBusy) {
+      return Promise.reject(Object.assign(new Error("A checkout is already in progress"), { code: "CHECKOUT_IN_PROGRESS" }));
+    }
+    nativeBusy = true;
+    return new Promise((res, rej) => {
+      nativeResolve = (v) => { nativeBusy = false; res(v); };
+      nativeReject = (e) => { nativeBusy = false; rej(e); };
+    });
+  });
 });
 
-describe("startCheckoutV2", () => {
+describe("startCheckoutWithResult", () => {
   test("forwards the 14 arguments in the legacy order", async () => {
-    const p = QuadPay.startCheckoutV2({ ...details, checkoutFlow: "f" });
+    const p = QuadPay.startCheckoutWithResult({ ...details, checkoutFlow: "f" });
     nativeResolve(success());
     await p;
-    const args = mockNative.startCheckoutV2.mock.calls[0];
+    const args = mockNative.startCheckoutWithResult.mock.calls[0];
     expect(args).toHaveLength(14);
     expect(args[0]).toBe("44.44");
     expect(args[1]).toBe("ref");
@@ -40,7 +49,7 @@ describe("startCheckoutV2", () => {
   });
 
   test("resolves a tokenized success with checkoutId and nullable cardholder/customer", async () => {
-    const p = QuadPay.startCheckoutV2(details);
+    const p = QuadPay.startCheckoutWithResult(details);
     nativeResolve(success(tokenized, { unknownField: 1 }));
     expect(await p).toEqual(success());
   });
@@ -53,11 +62,11 @@ describe("startCheckoutV2", () => {
   });
 
   test("resolves error and cancelled results instead of rejecting", async () => {
-    let p = QuadPay.startCheckoutV2(details);
+    let p = QuadPay.startCheckoutWithResult(details);
     nativeResolve({ status: "error", checkoutId: "c1", orderId: null, error: { code: "CHECKOUT_TIMEOUT", message: "slow" } });
     expect(await p).toEqual({ status: "error", checkoutId: "c1", orderId: null, error: { code: "CHECKOUT_TIMEOUT", message: "slow" } });
 
-    p = QuadPay.startCheckoutV2(details);
+    p = QuadPay.startCheckoutWithResult(details);
     nativeResolve({ status: "cancelled", checkoutId: "c2", orderId: null, error: { code: "CHECKOUT_CANCELLED", message: "x" } });
     expect((await p).status).toBe("cancelled");
   });
@@ -74,7 +83,7 @@ describe("startCheckoutV2", () => {
   });
 
   test("a failure reported without a checkout id resolves with an empty checkoutId", async () => {
-    const p = QuadPay.startCheckoutV2(details);
+    const p = QuadPay.startCheckoutWithResult(details);
     nativeResolve({ status: "error", checkoutId: null, orderId: null, error: { code: "CHECKOUT_FAILED", message: null } });
     const r = await p;
     expect(r.checkoutId).toBe("");
@@ -82,26 +91,26 @@ describe("startCheckoutV2", () => {
   });
 
   test("rejects programmer misuse", async () => {
-    await expect(QuadPay.startCheckoutV2(undefined)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-    await expect(QuadPay.startCheckoutV2({})).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-    const p = QuadPay.startCheckoutV2(details);
-    await expect(QuadPay.startCheckoutV2(details)).rejects.toMatchObject({ code: "CHECKOUT_IN_PROGRESS" });
+    await expect(QuadPay.startCheckoutWithResult(undefined)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(QuadPay.startCheckoutWithResult({})).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    const p = QuadPay.startCheckoutWithResult(details);
+    await expect(QuadPay.startCheckoutWithResult(details)).rejects.toMatchObject({ code: "CHECKOUT_IN_PROGRESS" });
     nativeResolve(success());
     await p;
   });
 
   test("rejects when the native layer rejects, and frees the slot", async () => {
-    const p = QuadPay.startCheckoutV2(details);
+    const p = QuadPay.startCheckoutWithResult(details);
     nativeReject(Object.assign(new Error("boom"), { code: "X" }));
     await expect(p).rejects.toThrow("boom");
-    const next = QuadPay.startCheckoutV2(details);
+    const next = QuadPay.startCheckoutWithResult(details);
     nativeResolve(success());
     await next;
   });
 
   test("settles once: abort wins, then the late native result is ignored", async () => {
     const controller = new AbortController();
-    const p = QuadPay.startCheckoutV2(details, { signal: controller.signal });
+    const p = QuadPay.startCheckoutWithResult(details, { signal: controller.signal });
     controller.abort();
     nativeResolve(success());
     const r = await p;
@@ -113,13 +122,13 @@ describe("startCheckoutV2", () => {
   test("an already-aborted signal resolves cancelled without calling native", async () => {
     const controller = new AbortController();
     controller.abort();
-    const r = await QuadPay.startCheckoutV2(details, { signal: controller.signal });
+    const r = await QuadPay.startCheckoutWithResult(details, { signal: controller.signal });
     expect(r.status).toBe("cancelled");
-    expect(mockNative.startCheckoutV2).not.toHaveBeenCalled();
+    expect(mockNative.startCheckoutWithResult).not.toHaveBeenCalled();
   });
 
   test("removeListeners (teardown) cancels the pending attempt once", async () => {
-    const p = QuadPay.startCheckoutV2(details);
+    const p = QuadPay.startCheckoutWithResult(details);
     QuadPay.removeListeners();
     QuadPay.removeListeners();
     nativeResolve(success());
@@ -127,14 +136,27 @@ describe("startCheckoutV2", () => {
   });
 
   test("a stale native result does not settle a newer attempt", async () => {
-    const first = QuadPay.startCheckoutV2(details);
+    const first = QuadPay.startCheckoutWithResult(details);
     const resolveFirst = nativeResolve;
     QuadPay.removeListeners();
     await first;
-    const second = QuadPay.startCheckoutV2(details);
-    const resolveSecond = nativeResolve;
-    resolveFirst(success(tokenized, { orderId: "stale" }));
-    resolveSecond(success(tokenized, { orderId: "fresh" }));
+    resolveFirst(success(tokenized, { orderId: "stale" })); // shopper closed the old screen
+    const second = QuadPay.startCheckoutWithResult(details);
+    nativeResolve(success(tokenized, { orderId: "fresh" }));
     expect((await second).orderId).toBe("fresh");
+  });
+
+  test("retrying while the native screen of a cancelled attempt is still open resolves an error result", async () => {
+    const first = QuadPay.startCheckoutWithResult(details);
+    const resolveFirst = nativeResolve;
+    QuadPay.removeListeners();
+    await first;
+    const retry = await QuadPay.startCheckoutWithResult(details); // native slot still claimed
+    expect(retry.status).toBe("error");
+    expect(retry.error.code).toBe("CHECKOUT_FAILED");
+    resolveFirst(success());
+    const next = QuadPay.startCheckoutWithResult(details); // slot free again
+    nativeResolve(success());
+    expect((await next).status).toBe("success");
   });
 });
