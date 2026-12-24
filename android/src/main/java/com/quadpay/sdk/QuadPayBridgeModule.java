@@ -103,7 +103,10 @@ class QuadPayBridgeSerializer {
     public static WritableMap toWritableMap(QuadPayCheckoutResult r) {
         if (r.getStatus() != QuadPayCheckoutResult.Status.SUCCESS) {
             QuadPayCheckoutError e = r.getError();
-            String code = e != null && e.getCode() != null ? e.getCode().name() : "CHECKOUT_FAILED";
+            // The SDK's cancelled() result has no error object, so decide by status first.
+            boolean cancelled = r.getStatus() == QuadPayCheckoutResult.Status.CANCELLED;
+            String code = cancelled ? "CHECKOUT_CANCELLED"
+                    : e != null && e.getCode() != null ? e.getCode().name() : "CHECKOUT_FAILED";
             String message = e != null ? e.getMessage() : null;
             return failureMap(r.getCheckoutId(), r.getOrderId(), code, message);
         }
