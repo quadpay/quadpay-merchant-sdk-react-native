@@ -12,11 +12,11 @@ Pod::Spec.new do |s|
   s.homepage     = "https://github.com/quadpay/quadpay-merchant-sdk-react-native"
   s.license			 = { :type => "mit", :file => "LICENSE" }
   s.authors      = { "Paul Sauer" => "paul.sauer@quadpay.com" }
-  s.ios.deployment_target		= '13.0'
+  s.ios.deployment_target		= '15.6'
   s.source       = { :git => "https://github.com/quadpay/quadpay-merchant-sdk-react-native.git", :tag => "#{s.version}" }
 
   s.source_files = "ios/**/*.{h,m,swift}"
   s.requires_arc = true
   s.dependency "React"
-  s.dependency "QuadPaySDK", '~> 1.2.0'
+  s.dependency "QuadPaySDK", '1.4.0-beta.1'
 end 
